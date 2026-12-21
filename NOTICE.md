@@ -1,4 +1,4 @@
-The light and dark colors are inspired by the Catppuccin Latte and Mocha palettes. The DSH integration and native window controller are implemented separately for this plugin.
+Third-party notices
 
 Catppuccin palette — MIT License
 
