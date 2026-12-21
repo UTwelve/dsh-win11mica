@@ -1,0 +1,20 @@
+{
+  "name": "dsh-win11mica",
+  "version": "0.3.6",
+  "description": "A light and dark glass theme for DeepSeek Harness, with an optional Windows 11 Mica and Acrylic bridge.",
+  "repository": {"type":"git","url":"git+https://github.com/UTwelve/dsh-win11mica.git"},
+  "homepage": "https://github.com/UTwelve/dsh-win11mica#readme",
+  "keywords": ["dsh-plugin","deepseek-harness","theme","mica","acrylic"],
+  "scripts": {"test":"node tests.mjs"},
+  "type": "module",
+  "private": true,
+  "engines": {"dsh":"^0.3.0-rc.1"},
+  "dependencies": {"acorn":"8.19.2"},
+  "main": "index.js",
+  "exports": {".":"./index.js","./client":"./client.js","./locale/*.json":"./locale/*.json","./icon":"./icon.svg","./package.json":"./package.json"},
+  "files": ["client.js","index.js","native.js","options.js","bridge-engine.js","bridge-transaction.js","bridge-worker.js","bridge-win.js","icon.svg","assets","screenshots.json","locale","README.md","NOTICE.md","cordis.patch.yml","tests.mjs","tests-bridge.mjs"],
+  "dsh": {
+    "bundle":{"patch":"./cordis.patch.yml"},
+    "client":{"platform":"web","inject":["@deepseek-ai/dsh-client-ui-theme","@deepseek-ai/dsh-client-ui-layout","@deepseek-ai/dsh-client-ui-renderer","@deepseek-ai/dsh-client-ui-settings"]}
+  }
+}

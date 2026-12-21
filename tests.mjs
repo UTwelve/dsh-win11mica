@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict'
+import {readFileSync, existsSync} from 'node:fs'
+import {controller} from './native.js'
+import {plan} from './bridge-engine.js'
+import {defaults, limits, normalize, operations} from './options.js'
+import {runInNewContext} from 'node:vm'
+const file = path => new URL(path, import.meta.url)
+const read = path => readFileSync(file(path),'utf8')
+const pkg = JSON.parse(read('package.json'))
+for (const path of pkg.files) assert.ok(existsSync(file(path)), path)
+for (const lang of ['zh','en']) assert.equal(JSON.parse(read(`locale/${lang}.json`)).meta.title,'dsh-Win11Mica')
+assert.ok(read(pkg.dsh.bundle.patch).includes(`name: ${pkg.name}`))
+const source = read(pkg.exports['./client'])
+assert.ok(source.includes(`id: '${pkg.name}'`))
+assert.doesNotMatch(source,/setTheme\(|matchMedia\(|localStorage/)
+assert.match(source,/resize\.observe\(content\)/)
+assert.doesNotMatch(source,/bridgeNote|state\.version|当前主题|浅色使用 Latte|已验证桥接|会备份并替换|t\('intro'\)|t\('theme'\)/)
+const viewSource = source.slice(source.indexOf('function bridgeView('),source.indexOf('    function makeSection('))
+const view = runInNewContext(`${viewSource}\nbridgeView`)
+assert.equal(view({bridge:'available'},true).action,'install')
+assert.equal(view({bridge:'installed'},true).action,'restore')
+assert.equal(view({bridge:'installed'},true).hint,'restoreHint')
+assert.equal(view({bridge:'installed'},false),null)
+assert.equal(view({bridge:'available',pending:true},true).notice,'pending')
+assert.equal(view({bridge:'available',pending:true,waiting:true},true).notice,'quit')
+assert.equal(view({bridge:'available',pending:true,waiting:true},true).action,'cancel')
+assert.equal(view({waiting:true},true,false,true).action,undefined)
+assert.equal(view({waiting:true,error:'cancelFailed'},true).notice,'cancelFailed')
+assert.equal(view({waiting:true,error:'cancelFailed'},true).action,'cancel')
+assert.equal(view({bridge:'installed',status:'unavailable'},true).hint,'restoreHint')
+assert.equal(view({bridge:'available',error:'cancelled'},true).action,'install')
+assert.match(source,/quit:'等待 DSH 重启'/)
+const colors = [...source.matchAll(/'([\w-]+)': \['(#[\da-f]+)', '(#[\da-f]+)'\]/g)]
+assert.equal(colors.length,32)
+const luminance = color => color.slice(1).match(/../g).reduce((sum,channel,i)=>{
+  const n=parseInt(channel,16)/255
+  return sum+[0.2126,0.7152,0.0722][i]*(n<=0.04045?n/12.92:((n+0.055)/1.055)**2.4)
+},0)
+for (const mode of [2,3]) {
+  const get = key => colors.find(m=>m[1]===key)[mode]
+  for(const label of ['alias-label-primary','alias-label-secondary','alias-label-tertiary','alias-label-caption']) {
+    const a = luminance(get(label)), b = luminance(get(label.endsWith('primary') ? 'alias-bg-base' : 'specific-sidebar-fill'))
+    const ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05)
+    assert.ok(ratio >= 4.5, label); console.log(mode===2?'light':'dark',label,ratio.toFixed(2))
+  }
+}
+let found=0, backdrop=3, writes=0, attempts=0
+const api = {find(){ attempts++; return found }, owns(h){return h===found},read(h){return h===found?backdrop:null},write(h,value){assert.equal(h,found);writes++;backdrop=value;return true}}
+const c=controller(api)
+assert.equal(c.sync(),'waiting'); assert.equal(writes,0)
+found=7; assert.equal(c.sync(),'mica'); assert.equal(c.sync(),'mica'); assert.equal(writes,1); assert.equal(attempts,2)
+c.dispose(); assert.equal(backdrop,3)
+found=8; c.sync(); found=0; assert.equal(c.sync(),'waiting'); c.dispose();assert.equal(writes,3)
+found=10;backdrop=1;assert.equal(controller({...api,write:()=>false}).sync(),'unavailable')
+assert.equal(controller({...api,read:()=>null}).sync(),'unavailable')
+assert.equal(writes,3)
+for (const path of ['bridge-engine.js','bridge-worker.js','bridge-transaction.js','bridge-win.js','options.js','native.js','client.js','index.js']) assert.ok(pkg.files.includes(path), `missing runtime file: ${path}`)
+assert.throws(()=>plan(Buffer.alloc(16)),/ASAR/)
+assert.doesNotMatch(read('index.js'),/bridge\.ps1|ExecutionPolicy|req\.body/)
+assert.ok(!pkg.files.includes('bridge.ps1'))
+assert.deepEqual(operations({material:'acrylic'}),[{op:'set',path:['material'],value:'acrylic'}])
+assert.throws(()=>operations({blur:41}))
+assert.deepEqual(operations({},true).map(op=>op.path[0]),Object.keys(defaults))
+const section = source.slice(source.indexOf('function glassCSS('),source.indexOf('    const h = React.createElement'))
+const css = runInNewContext(`${section}\nglassCSS`)
+assert.equal(css({...defaults,glass:false},false), css(defaults,false))
+assert.match(css(defaults,false),/radial-gradient/)
+assert.doesNotMatch(css(defaults,false), /html\[data-windows-titlebar\]/)
+assert.match(css(defaults,true), /background-color: var\(--dsw-specific-sidebar-fill\)/)
+assert.match(css({...defaults,gap:17},false), /--win11mica-gap: 17px;[\s\S]+margin-inline-start: var\(--win11mica-gap\)/)
+assert.match(css({...defaults,blur:31},false), /backdrop-filter: blur\(31px\)/)
+assert.match(css({...defaults,brightness:20},true), /black 18%/)
+assert.doesNotMatch(css({...defaults,blur:0},false), /blur\(/)
+assert.doesNotMatch(source,/toggle\('glass'\)/)
+const previewSource = source.slice(source.indexOf('function previewStore('),source.indexOf('    function statusStore('))
+let pendingWrite
+const createPreview = runInNewContext(`${previewSource}\npreviewStore`, {
+  operations,
+  setTimeout: callback => { pendingWrite = callback; return callback },
+  clearTimeout: callback => { if (pendingWrite === callback) pendingWrite = undefined },
+})
+const writesToSettings = []
+const preview = createPreview({mutate: async ops => { writesToSettings.push(ops); return true }})
+preview.set('blur',10)
+preview.set('blur',25)
+preview.set('gap',9)
+assert.equal(preview.get().draft.blur,25)
+assert.equal(writesToSettings.length,0)
+await pendingWrite()
+assert.deepEqual(writesToSettings,[operations({blur:25,gap:9})])
+assert.equal(preview.get().feedback,'saved')
+const refused = createPreview({mutate: async () => false})
+refused.set('blur',30)
+await pendingWrite()
+assert.equal(refused.get().feedback,'failed')
+assert.equal(Object.keys(refused.get().draft).length,0)
+const low = css({...defaults,blur:1,frost:10,opacity:10,gap:14},true)
+assert.doesNotMatch(source,/trackText|scheduleMask|addEventListener\(['"]scroll['"]|scrollTop|scrollIntoView|--mica-text-/)
+const bounds = runInNewContext(source.slice(source.indexOf('function portalBounds('),source.indexOf('    function PortalBlur('))+'\nportalBounds')
+const rootBox={left:10,top:15,right:1210,bottom:815}
+assert.deepEqual({...bounds({left:198.5,top:24,right:1022.5,bottom:804},rootBox)},{x:188.5,y:9,width:824,height:780})
+assert.deepEqual({...bounds({left:-21,top:2,right:181,bottom:143},rootBox)},{x:0,y:0,width:171,height:128})
+assert.equal(bounds({left:1240,top:23,right:1520,bottom:115},rootBox),null)
+assert.match(source,/!root\.contains\(n\)/)
+assert.match(source,/in:'SourceGraphic',in2:'area',operator:'out'/)
+assert.match(source,/in:'soft',in2:'area',operator:'in'/)
+assert.match(source,/operator:'arithmetic',k2:1,k3:1/)
+assert.match(source,/mutations\.disconnect\(\); resize\.disconnect\(\)/)
+assert.doesNotMatch(source,/card\('components'|const toggle=|edgesHint|界面组件/)
+assert.deepEqual(Object.keys(defaults),['material','opacity','surfaceOpacity','blur','frost','brightness','radius','gap'])
+const configSource = source.slice(source.indexOf('const entry = '),source.indexOf('function glassCSS('))
+const client = runInNewContext(configSource+'\n;({defaults,limits,normalize,operations})')
+assert.deepEqual({...client.defaults},defaults)
+assert.deepEqual(JSON.parse(JSON.stringify(client.limits)),limits)
+for(const [name,[min,max]] of Object.entries(limits)) {
+  assert.equal(min,0)
+  for(const value of [0,1,max]) {
+    assert.equal(normalize({[name]:value})[name],value)
+    assert.equal(client.normalize({[name]:value})[name],value)
+    assert.equal(operations({[name]:value})[0].value,value)
+    assert.equal(client.operations({[name]:value})[0].value,value)
+  }
+  for(const bad of [-1,max+1,NaN,'0']) assert.throws(()=>operations({[name]:bad}))
+}
+const zeros = Object.fromEntries(Object.keys(limits).map(name=>[name,0]))
+assert.deepEqual(normalize(zeros),{material:defaults.material,...zeros})
+const clear = css({...defaults,...zeros},true)
+assert.doesNotMatch(clear,/data:image\/svg|blur\(|win11mica-local-blur|feTurbulence/)
+assert.match(clear,/--win11mica-gap: 0px/)
+assert.match(clear,/border-radius: 0px/)
+const noGround = css({...defaults,opacity:0},true)
+assert.match(noGround,/--win11mica-ground: transparent; background-color: var\(--win11mica-ground\); background-image: none;/)
+assert.match(noGround,/backdrop-filter: blur\(18px\)/)
+const noFrost = css({...defaults,frost:0},true)
+assert.doesNotMatch(noFrost,/data:image\/svg|feTurbulence/)
+assert.match(noFrost,/\[data-composer-card\] \{\s*background-color: transparent;/)
+assert.match(noFrost,/\[data-conversation-header-leading\]\) \{[^}]*background: transparent;/)
+assert.match(noFrost,/backdrop-filter: blur\(18px\)/)
+assert.match(noFrost,/var\(--dsw-alias-bg-base\) 62%, transparent/)
+const noSurface = css({...defaults,surfaceOpacity:0},true)
+assert.match(noSurface,/\[data-trigger-menu\][^{]*\{\s*background: transparent; background-image: url\([^;]+\);/)
+assert.match(noSurface,/_toBottom[^{}]+:hover \{ background-color: transparent;/)
+assert.match(noSurface,/backdrop-filter: blur\(18px\)/)
+assert.equal(noSurface.match(/data:image\/svg\+xml/g)?.length,4)
+assert.match(clear,/\[data-trigger-menu\][^{]*\{\s*background: transparent; background-image: none;/)
+const zeroWrites=[]
+const zeroPreview=createPreview({mutate:async ops=>{ zeroWrites.push(ops);return true }})
+for(const key of Object.keys(zeros)) zeroPreview.set(key,0)
+await pendingWrite()
+assert.deepEqual(zeroWrites,[operations(zeros)])
+assert.match(source,/range\('surfaceOpacity','%'\)/)
+assert.match(source,/await store\.update\(true\)/)
+assert.match(read('index.js'),/ctx\.on\('settings\/document-updated'/)
+assert.match(source,/切换中…/)
+assert.equal(css({...defaults,surfaceOpacity:62},true),css(defaults,true))
+for(const opacity of [15,62,100]) {
+  const paint=css({...defaults,surfaceOpacity:opacity,blur:6},true)
+  const surface=`color-mix(in srgb, var(--dsw-alias-bg-base) ${opacity}%, transparent)`
+  for(const name of ['[data-shortcut-modal="settings"][role="dialog"]','.st-api-diagnostic-overlay[role="dialog"]','[data-menu-material="translucent"] > [aria-hidden="true"]','_newSession','_toBottom']) {
+    const idx=paint.indexOf(name,paint.indexOf('/* Keep the hit target'))
+    assert.ok(idx>=0,name)
+    const body=paint.slice(idx,paint.indexOf('}',idx))
+    assert.ok(body.includes(surface),name)
+    if (name.startsWith('[data-menu-material')) {
+      assert.match(body,/backdrop-filter: none/)
+      assert.match(paint,/body \[data-menu-material="translucent"\] \{[^}]*backdrop-filter: blur\(6px\)/)
+    } else assert.ok(body.includes('blur(6px)'),name)
+  }
+  assert.match(paint,/\[class\*="_mask"\]:has\(\+ \[role="dialog"\]\[data-shortcut-modal="settings"\]\) \{\s*background: transparent !important; backdrop-filter: none !important/)
+  assert.match(paint,/\.st-api-diagnostic-head \{ background: transparent/)
+}
+for(const key of ['glass','header','sidebar','composer','bubble','menu','edges','glow']) assert.throws(()=>operations({[key]:true}))
+assert.match(low,/scroll-padding-top: var\(--mica-edge\)/)
+for (const native of [true,false]) {
+  for (const blur of [0,1,9,18,40]) {
+    const rules = css({...defaults,blur},native)
+    assert.doesNotMatch(rules,/\[data-composer-seat\]::|\[data-content-phase="active"\][^{]*\)\)::before/)
+    assert.match(rules,/\[data-composer-seat\] \{\s*background: transparent;\s*\}/)
+    const mask = rules.match(/\[class\$="_viewArea"\] \{([^}]+)\}/)?.[1]
+    assert.match(mask,/mask-repeat: no-repeat/)
+    assert.match(mask,/animation-timeline: scroll\(nearest block\)/)
+    assert.match(mask,/--dsh-conversation-viewport-height.* - var\(--dsh-composer-height/)
+    assert.doesNotMatch(mask,/background|filter:|shadow:/)
+    const acrylic = rules.match(/header\[data-window-drag\][^{]*, [^{]*\[data-composer-card\] \{([^}]+)\}/)?.[1]
+    assert.match(acrylic,/background-image: url\("data:image\/svg\+xml,.*linear-gradient\(120deg, light-dark/)
+    assert.match(acrylic,/background-clip: padding-box/)
+    assert.ok(acrylic.includes(`backdrop-filter: ${blur ? `blur(${blur}px) saturate(165%) contrast(104%)` : 'none'};`))
+    const input = [...rules.matchAll(/\[data-composer-card\] \{([^}]+)\}/g)].at(-1)[1]
+    assert.match(input,/background-color: color-mix/)
+    assert.match(input,/box-shadow: inset 0 1px 0/)
+    assert.doesNotMatch(input,/background:|backdrop-filter:|\bfilter:|overflow:/)
+    assert.equal(rules.match(/data:image\/svg\+xml/g).length,4)
+  }
+}
+assert.doesNotMatch(low,/--dsh-composer-height\s*:|margin-bottom: var\(--dsh-composer|position: absolute; inset: auto var\(--dsh-scrollbar-width/)
+assert.match(low,/\[data-composer-seat\] \{\s*background: transparent;\s*\}/)
+assert.match(low,/body \[data-shortcut-modal="settings"\]\[role="dialog"\],[^{]+\{[^}]*backdrop-filter: blur\(1px\)/)
+assert.doesNotMatch(low,/body:has\([^{]*\{[^}]*\bfilter:\s*blur/)
+const stress = css({...defaults,material:'tabbed',surfaceOpacity:15,blur:40,opacity:10,frost:10,brightness:0},true)
+assert.doesNotMatch(stress,/mask-composite:exclude|820px|796px/)
+assert.match(stress,/#root \{ filter: url\("#win11mica-local-blur"\)/)
+assert.match(stress,/var\(--dsw-alias-bg-base\) 15%, transparent/)
+assert.match(stress,/backdrop-filter: blur\(40px\) saturate\(155%\)/)
+assert.doesNotMatch(css({...defaults,blur:0},true),/win11mica-local-blur/)
+assert.match(low,/:has\(\.st-api-diagnostic-overlay\) \[data-slot="conversation\.session"\][^{]*\{\s*--mica-cut:/)
+assert.doesNotMatch(low,/(?:^|\s)filter:\s*blur/)
+assert.match(low,/bottom: calc\(100% \+ 8px \+ var\(--win11mica-extra/)
+assert.match(source,/diagnosticResize\.disconnect\(\)/)
+assert.match(low,/\[data-sidebar-right-panel="push"\]\[data-sidebar-right-open\] \{[^}]+border-radius: 16px; overflow: clip/)
+assert.match(low,/_footerActions[^}]+alias-label-primary/)
+assert.doesNotMatch(low.slice(low.indexOf('margin-block: var(--win11mica-gap)'),low.indexOf('[data-composer-card] {')),/backdrop-filter/)
+assert.match(low,/\[data-conversation-scroll\]:not\(\[data-conversation-content\] \[data-conversation-content\] \*\)/)
+assert.match(low,/@supports \(animation-timeline:[\s\S]*\[data-composer-seat\] \{ background: transparent; \}\s*\}/)
+assert.equal(low.match(/\[data-composer-seat\] \{/g)?.length,1)
+assert.equal(css({...defaults,edges:false,composer:false},true),css(defaults,true))
+for (const [name, id] of [['mica',2],['acrylic',3],['tabbed',4],['solid',1]]) {
+  assert.equal(c.sync(name),name)
+  assert.equal(backdrop,id)
+}
+c.dispose()
+assert.equal(backdrop,1)
+console.log('PASS: manifest, palette, CSS-only fallback, preference operations and native material switching')
